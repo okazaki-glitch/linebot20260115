@@ -1,7 +1,7 @@
 /**
- * HBG ICT Q&A LINE Bot (GAS + Sheets + Gemini)
+ * HBG ICT Q&A LINE Bot (GAS + Sheets + ChatGPT)
  * - Index sys.hbg.ac.jp pages into "Pages" sheet
- * - Receive LINE webhook, retrieve relevant pages, ask Gemini to answer grounded in those excerpts
+ * - Receive LINE webhook, retrieve relevant pages, ask ChatGPT to answer grounded in those excerpts
  *
  * Security note:
  * - Apps Script Web App can't reliably access request headers, so we can't verify x-line-signature here.
@@ -86,7 +86,7 @@ function handleLineEvent_(event) {
       '恐れ入りますが、詳細はシステム開発管理センターのお問い合わせフォームからご連絡ください：\n' +
       'https://sys.hbg.ac.jp/parent_2/contact/';
   } else {
-    answer = generateAnswerWithGemini_(question, hits);
+    answer = generateAnswerWithChatGPT_(question, hits);
   }
 
   // Save log (optional)
@@ -114,11 +114,11 @@ function replyToLine_(replyToken, text) {
   });
 }
 
-function generateAnswerWithGemini_(question, hits) {
+function generateAnswerWithChatGPT_(question, hits) {
   const props = PropertiesService.getScriptProperties();
-  const apiKey = props.getProperty('GEMINI_API_KEY');
-  const model  = props.getProperty('GEMINI_MODEL') || 'gemini-3-flash-preview';
-  if (!apiKey) throw new Error('Missing GEMINI_API_KEY');
+  const apiKey = props.getProperty('OPENAI_API_KEY');
+  const model  = props.getProperty('OPENAI_MODEL') || 'gpt-4o-mini';
+  if (!apiKey) throw new Error('Missing OPENAI_API_KEY');
 
   const systemInstruction =
     'あなたは大学のICTサポート窓口のチャットボットです。\n' +
@@ -139,33 +139,32 @@ function generateAnswerWithGemini_(question, hits) {
     '質問内容に合わせた短い導入文を1文含め、全体で2〜3文以内にしてください。\n' +
     '最後に「参考URL：」として、参照したURLを列挙してください。\n';
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const url = 'https://api.openai.com/v1/chat/completions';
 
   const payload = {
-    system_instruction: { parts: [{ text: systemInstruction }] },
-    contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    generationConfig: {
-      temperature: 0.2,
-      topP: 0.9,
-      topK: 40,
-      maxOutputTokens: 1024,
-      responseMimeType: 'text/plain',
-    },
+    model,
+    messages: [
+      { role: 'system', content: systemInstruction },
+      { role: 'user', content: prompt },
+    ],
+    temperature: 0.2,
+    top_p: 0.9,
+    max_tokens: 512,
   };
 
   const res = UrlFetchApp.fetch(url, {
     method: 'post',
     contentType: 'application/json',
     headers: {
-      'x-goog-api-key': apiKey,
+      Authorization: 'Bearer ' + apiKey,
     },
     payload: JSON.stringify(payload),
     muteHttpExceptions: true,
   });
 
   const data = JSON.parse(res.getContentText('UTF-8'));
-  const text = (((data.candidates || [])[0] || {}).content || {}).parts
-    ? data.candidates[0].content.parts.map(p => p.text || '').join('')
+  const text = data.choices && data.choices[0] && data.choices[0].message
+    ? data.choices[0].message.content || ''
     : '';
 
   return text || '回答の生成に失敗しました。時間をおいて再度お試しください。';
