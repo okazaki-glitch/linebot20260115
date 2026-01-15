@@ -86,7 +86,7 @@ function handleLineEvent_(event) {
       '恐れ入りますが、詳細はシステム開発管理センターのお問い合わせフォームからご連絡ください：\n' +
       'https://sys.hbg.ac.jp/parent_2/contact/';
   } else {
-    answer = buildSimpleHitReply_(hits);
+    answer = generateAnswerWithGemini_(question, hits);
   }
 
   // Save log (optional)
@@ -124,7 +124,7 @@ function generateAnswerWithGemini_(question, hits) {
     'あなたは大学のICTサポート窓口のチャットボットです。\n' +
     '必ず「参考資料（sys.hbg.ac.jpからの抜粋）」に書かれている内容だけを根拠に、日本語で学生向けに回答してください。\n' +
     '参考資料に根拠がない場合は、推測で断定せず「該当ページが見つかりませんでした」と伝え、お問い合わせフォームへ誘導してください。\n' +
-    '回答の末尾に必ず「参考URL：」として、参照したURLを列挙してください。';
+    '回答は2〜3文以内で簡潔にし、末尾に必ず「参考URL：」として参照したURLを列挙してください。';
 
   const contextLines = hits.map((h, i) => {
     return `【資料${i+1}】${h.title}\nURL: ${h.url}\n抜粋:\n${h.snippet}\n`;
@@ -136,7 +136,8 @@ function generateAnswerWithGemini_(question, hits) {
     '\n--- 質問 ---\n' +
     question +
     '\n\n--- 指示 ---\n' +
-    '1) 結論を1〜2行\n2) 手順（番号付き）\n3) 補足（注意点があれば）\n4) 参考URL（資料のURLを列挙）\n';
+    '質問内容に合わせた短い導入文を1文含め、全体で2〜3文以内にしてください。\n' +
+    '最後に「参考URL：」として、参照したURLを列挙してください。\n';
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
@@ -170,11 +171,6 @@ function generateAnswerWithGemini_(question, hits) {
   return text || '回答の生成に失敗しました。時間をおいて再度お試しください。';
 }
 
-function buildSimpleHitReply_(hits) {
-  const top = hits[0];
-  const title = top.title || top.url;
-  return 'こちらをご参照ください。\n' + title + '\n' + top.url;
-}
 
 /**
  * ===== Index & Search =====
@@ -264,18 +260,21 @@ function searchPages_(query, limit) {
     const url = r[0];
     const title = String(r[1] || '');
     const text = String(r[2] || '');
-    const hay = normalizeForSearch_(title + '\n' + text);
+    const titleNorm = normalizeForSearch_(title);
+    const textNorm = normalizeForSearch_(text);
 
     let score = 0;
     tokens.forEach(t => {
       if (!t) return;
-      const c = countOccurrences_(hay, t);
-      score += c * (t.length >= 3 ? 3 : 1);
+      const titleCount = countOccurrences_(titleNorm, t);
+      const textCount = countOccurrences_(textNorm, t);
+      score += titleCount * 12;
+      score += textCount * (t.length >= 3 ? 3 : 1);
     });
 
-    // Bonus if title matches
+    // タイトル完全一致に近い場合は少し加点
     tokens.forEach(t => {
-      if (t && normalizeForSearch_(title).indexOf(t) !== -1) score += 10;
+      if (t && titleNorm.indexOf(t) !== -1) score += 6;
     });
 
     const snippet = buildSnippet_(text, tokens);
@@ -288,6 +287,7 @@ function searchPages_(query, limit) {
   return scored.slice(0, limit).map(x => ({
     url: x.url,
     title: x.title,
+    text: x.text,
     snippet: x.snippet
   }));
 }
