@@ -86,7 +86,7 @@ function handleLineEvent_(event) {
       '恐れ入りますが、詳細はシステム開発管理センターのお問い合わせフォームからご連絡ください：\n' +
       'https://sys.hbg.ac.jp/parent_2/contact/';
   } else {
-    answer = generateAnswerWithGemini_(question, hits);
+    answer = buildSimpleHitReply_(hits);
   }
 
   // Save log (optional)
@@ -170,6 +170,12 @@ function generateAnswerWithGemini_(question, hits) {
   return text || '回答の生成に失敗しました。時間をおいて再度お試しください。';
 }
 
+function buildSimpleHitReply_(hits) {
+  const top = hits[0];
+  const title = top.title || top.url;
+  return 'こちらをご参照ください。\n' + title + '\n' + top.url;
+}
+
 /**
  * ===== Index & Search =====
  */
@@ -251,14 +257,14 @@ function searchPages_(query, limit) {
   const rows = sh.getDataRange().getValues();
   rows.shift(); // header
 
-  const q = normalize_(query);
-  const tokens = extractTokens_(q);
+  const q = normalizeForSearch_(query);
+  const tokens = expandTokens_(extractTokens_(q));
 
   const scored = rows.map(r => {
     const url = r[0];
     const title = String(r[1] || '');
     const text = String(r[2] || '');
-    const hay = normalize_(title + '\n' + text);
+    const hay = normalizeForSearch_(title + '\n' + text);
 
     let score = 0;
     tokens.forEach(t => {
@@ -269,7 +275,7 @@ function searchPages_(query, limit) {
 
     // Bonus if title matches
     tokens.forEach(t => {
-      if (t && normalize_(title).indexOf(t) !== -1) score += 10;
+      if (t && normalizeForSearch_(title).indexOf(t) !== -1) score += 10;
     });
 
     const snippet = buildSnippet_(text, tokens);
@@ -341,6 +347,20 @@ function normalize_(s) {
     .trim();
 }
 
+function normalizeForSearch_(s) {
+  // 検索向けに表記ゆれをできるだけ吸収する
+  const half = String(s || '')
+    .toLowerCase()
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+  const noPunct = half.replace(/[^a-z0-9一-龥ぁ-んァ-ヶー]+/g, ' ');
+  let normalized = noPunct.replace(/\s+/g, ' ').trim();
+  normalized = normalized
+    .replace(/wi\s*fi/g, 'wifi')
+    .replace(/i\s*phone/g, 'iphone')
+    .replace(/i\s*pad/g, 'ipad');
+  return normalized.replace(/\s+/g, ' ').trim();
+}
+
 function extractTokens_(q) {
   // Japanese + alnum rough tokenization
   const raw = q.match(/[a-z0-9]+|[一-龥ぁ-んァ-ヶー]+/g) || [];
@@ -348,6 +368,25 @@ function extractTokens_(q) {
   // also include whole query if short
   if (q.length <= 20) uniq.unshift(q);
   return uniq.slice(0, 10);
+}
+
+function expandTokens_(tokens) {
+  // 代表的な同義語だけ追加してヒット率を上げる
+  const map = {
+    iphone: ['ios'],
+    ipad: ['ios', 'ipados'],
+    ipados: ['ipad', 'ios'],
+    ios: ['iphone', 'ipad', 'ipados'],
+    wifi: ['wlan', 'wireless'],
+  };
+
+  const out = new Set(tokens);
+  tokens.forEach(t => {
+    const list = map[t];
+    if (!list) return;
+    list.forEach(x => out.add(x));
+  });
+  return Array.from(out);
 }
 
 function countOccurrences_(hay, needle) {
@@ -366,7 +405,7 @@ function countOccurrences_(hay, needle) {
 function buildSnippet_(text, tokens) {
   const t = String(text || '');
   if (!t) return '';
-  const lower = normalize_(t);
+  const lower = normalizeForSearch_(t);
   let idx = -1;
   let hit = '';
   for (let i = 0; i < tokens.length; i++) {
